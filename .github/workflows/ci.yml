@@ -45,7 +45,9 @@ jobs:
         env:
           CORPUS_REQUIRED: "1"
   wasm:
-    runs-on: ubuntu-latest
+    # pinned: ubuntu-latest moved to 26.04, where Playwright 1.56 cannot install Chromium;
+    # move back once web/e2e uses a Playwright that supports it
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
