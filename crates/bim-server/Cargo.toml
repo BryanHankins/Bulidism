@@ -14,8 +14,8 @@ serde_json.workspace = true
 uuid.workspace = true
 axum = { version = "=0.8.4", default-features = false, features = ["http1", "json", "tokio"] }
 tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "net", "signal"] }
-sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "chrono", "json"] }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "time", "json"] }
+time = { version = "0.3.47", features = ["formatting", "parsing", "macros"] }
 argon2 = { version = "=0.5.3", features = ["std"] }
 sha2 = "=0.10.9"
 rand = "=0.8.8"

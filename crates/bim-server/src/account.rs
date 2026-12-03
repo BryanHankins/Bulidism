@@ -8,17 +8,19 @@
 use crate::auth::{hash_token, random_token, verify_password, AuthUser};
 use crate::error::{ApiError, ApiJson};
 use crate::mail::{send_in_background, Mailer};
+use crate::projects::stamp as ts;
 use crate::ratelimit::ClientIp;
 use crate::AppState;
 use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlJson;
 use std::sync::Arc;
+use time::macros::format_description;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Verification link lifetime.
@@ -155,19 +157,15 @@ pub async fn delete_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn ts(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Micros, true)
-}
-
-type Owned = (Uuid, String, DateTime<Utc>, DateTime<Utc>, SqlJson<Value>);
-type SharedWithMe = (Uuid, String, String, String, DateTime<Utc>, SqlJson<Value>);
+type Owned = (Uuid, String, OffsetDateTime, OffsetDateTime, SqlJson<Value>);
+type SharedWithMe = (Uuid, String, String, String, OffsetDateTime, SqlJson<Value>);
 
 /// `GET /api/me/export` (auth) -> a JSON download of everything stored about the caller: account
 /// details, owned projects (with data and who they are shared with) and projects shared with them.
 /// Never includes the password hash or session tokens.
 pub async fn export(State(state): State<AppState>, auth: AuthUser) -> Result<Response, ApiError> {
     let id = auth.user.id;
-    let (email, created, verified): (String, DateTime<Utc>, Option<DateTime<Utc>>) =
+    let (email, created, verified): (String, OffsetDateTime, Option<OffsetDateTime>) =
         sqlx::query_as("SELECT email, created_at, email_verified_at FROM users WHERE id = $1")
             .bind(id)
             .fetch_one(&state.db)
@@ -195,7 +193,7 @@ pub async fn export(State(state): State<AppState>, auth: AuthUser) -> Result<Res
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let doc = json!({
         "format": "buildsim-account-export/1",
         "exported_at": ts(now),
@@ -214,7 +212,10 @@ pub async fn export(State(state): State<AppState>, auth: AuthUser) -> Result<Res
             "updated_at": ts(u), "data": data.0,
         })).collect::<Vec<_>>(),
     });
-    let file = format!("buildsim-export-{}.json", now.format("%Y-%m-%d"));
+    let day = now
+        .format(format_description!("[year]-[month]-[day]"))
+        .expect("formatting a date");
+    let file = format!("buildsim-export-{day}.json");
     Ok((
         [
             (header::CONTENT_TYPE, "application/json".to_owned()),

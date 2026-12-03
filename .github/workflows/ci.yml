@@ -54,6 +54,8 @@ jobs:
       - run: cargo build -p bim-wasm --target wasm32-unknown-unknown --release
       - run: cargo install wasm-bindgen-cli --version 0.2.92 --locked
       - run: wasm-bindgen target/wasm32-unknown-unknown/release/bim_wasm.wasm --target web --out-dir web/pkg
+      # budget for what browsers download; raise it in the script when growth is intended
+      - run: scripts/check-wasm-size.sh web/pkg/bim_wasm_bg.wasm
       - run: mkdir -p web/rules && cp rules/*.json web/rules/
       # browser end-to-end tests against the build just made
       - uses: actions/setup-node@v4
@@ -65,3 +67,70 @@ jobs:
       - run: node --test web/e2e/*.e2e.mjs
       - uses: actions/upload-artifact@v4
         with: { name: web, path: web }
+  docker:
+    # builds both images the way Render (crates/bim-server/Dockerfile) and Railway (web/Dockerfile)
+    # do, then starts each and checks it serves the app; a broken image fails here, not on deploy
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bim
+          POSTGRES_PASSWORD: bim
+          POSTGRES_DB: bim
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U bim -d bim"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the server image (render.yaml)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: crates/bim-server/Dockerfile
+          tags: buildsim-server:ci
+          load: true
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,mode=max,scope=server
+      - name: Build the static image (railway.json)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: web/Dockerfile
+          tags: buildsim-web:ci
+          load: true
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+      - name: Smoke-test the server image
+        run: |
+          # PORT as Render sets it; migrations run against an empty database
+          docker run -d --name server --network host -e PORT=10000 \
+            -e DATABASE_URL=postgres://bim:bim@localhost:5432/bim buildsim-server:ci
+          for _ in $(seq 1 30); do curl -fsS localhost:10000/api/health && break; sleep 2; done
+          echo
+          curl -fsS localhost:10000/api/health | grep -q '"ok":true'
+          curl -fsS localhost:10000/ | grep -q '<title>buildsim</title>'
+          curl -fsSI localhost:10000/ | grep -qi '^content-type: text/html'
+          curl -fsSI localhost:10000/pkg/bim_wasm_bg.wasm | grep -qi '^content-type: application/wasm'
+          curl -fsS localhost:10000/rules/index.json > /dev/null
+          # test code stays out of the image (an if, since `set -e` ignores a failing `! cmd`)
+          if curl -fsS -o /dev/null localhost:10000/e2e/package.json; then
+            echo "::error::web/e2e is in the server image"; exit 1
+          fi
+          # the shipped wasm is the one the wasm job budgets
+          docker cp server:/app/web/pkg/bim_wasm_bg.wasm . && scripts/check-wasm-size.sh bim_wasm_bg.wasm
+      - name: Smoke-test the static image
+        run: |
+          docker run -d --name web -p 8080:80 buildsim-web:ci
+          for _ in $(seq 1 15); do curl -fsS -o /dev/null localhost:8080/ && break; sleep 1; done
+          curl -fsS localhost:8080/ | grep -q '<title>buildsim</title>'
+          curl -fsSI localhost:8080/ | grep -qi '^content-type: text/html'
+          curl -fsSI localhost:8080/pkg/bim_wasm_bg.wasm | grep -qi '^content-type: application/wasm'
+          curl -fsS localhost:8080/rules/index.json > /dev/null
+      - name: Container logs
+        if: always()
+        run: |
+          docker logs server 2>&1 | tail -50 || true
+          docker logs web 2>&1 | tail -20 || true

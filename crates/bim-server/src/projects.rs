@@ -6,10 +6,12 @@ use crate::AppState;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::types::Json as SqlJson;
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 const MAX_NAME: usize = 200;
@@ -74,12 +76,17 @@ pub struct Share {
     role: String,
 }
 
-/// Microsecond RFC 3339 (Postgres precision), so clients can echo it back exactly.
-fn stamp(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Micros, true)
+/// Microsecond RFC 3339 in UTC (Postgres precision), e.g. `2026-01-02T03:04:05.000006Z`, so
+/// clients can echo it back exactly.
+pub(crate) fn stamp(t: OffsetDateTime) -> String {
+    let f =
+        format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z");
+    t.to_offset(UtcOffset::UTC)
+        .format(f)
+        .expect("formatting a UTC timestamp")
 }
 
-fn meta(id: Uuid, name: String, role: Role, updated_at: DateTime<Utc>) -> ProjectMeta {
+fn meta(id: Uuid, name: String, role: Role, updated_at: OffsetDateTime) -> ProjectMeta {
     ProjectMeta {
         id,
         name,
@@ -145,7 +152,7 @@ pub async fn list(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<ProjectMeta>>, ApiError> {
-    let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, OffsetDateTime)> = sqlx::query_as(
         "SELECT p.id, p.name, CASE WHEN p.owner_id = $1 THEN 'owner' ELSE s.role END, p.updated_at
          FROM projects p
          LEFT JOIN project_shares s ON s.project_id = p.id AND s.user_id = $1
@@ -171,7 +178,7 @@ pub async fn create(
     let name = check_name(&body.name)?;
     check_data(&body.data)?;
     let id = Uuid::new_v4();
-    let updated_at: DateTime<Utc> = sqlx::query_scalar(
+    let updated_at: OffsetDateTime = sqlx::query_scalar(
         "INSERT INTO projects (id, owner_id, name, data) VALUES ($1, $2, $3, $4)
          RETURNING updated_at",
     )
@@ -195,7 +202,7 @@ pub async fn get(
 ) -> Result<Json<ProjectFull>, ApiError> {
     let id = project_id(&id)?;
     let role = role_of(&state, id, auth.user.id).await?;
-    let row: Option<(String, DateTime<Utc>, SqlJson<Value>)> =
+    let row: Option<(String, OffsetDateTime, SqlJson<Value>)> =
         sqlx::query_as("SELECT name, updated_at, data FROM projects WHERE id = $1")
             .bind(id)
             .fetch_optional(&state.db)
@@ -227,13 +234,12 @@ pub async fn update(
         .updated_at
         .as_deref()
         .map(|s| {
-            DateTime::parse_from_rfc3339(s)
-                .map(|t| t.with_timezone(&Utc))
+            OffsetDateTime::parse(s, &Rfc3339)
                 .map_err(|_| ApiError::BadRequest("updated_at must be RFC 3339".into()))
         })
         .transpose()?;
     // The timestamp always moves forward, so every write yields a fresh version.
-    let row: Option<(String, DateTime<Utc>)> = sqlx::query_as(
+    let row: Option<(String, OffsetDateTime)> = sqlx::query_as(
         "UPDATE projects SET
              name = COALESCE($2, name),
              data = COALESCE($3, data),
@@ -352,4 +358,30 @@ pub async fn delete_share(
     .execute(&state.db)
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn stamp_is_utc_with_six_fraction_digits_and_round_trips() {
+        // the exact shape clients have been sent (and echo back as updated_at)
+        assert_eq!(
+            stamp(datetime!(2026-01-02 03:04:05.000006 UTC)),
+            "2026-01-02T03:04:05.000006Z"
+        );
+        assert_eq!(
+            stamp(datetime!(2026-12-31 23:59:59 UTC)),
+            "2026-12-31T23:59:59.000000Z"
+        );
+        // another offset is shown in UTC
+        assert_eq!(
+            stamp(datetime!(2026-06-01 10:00:00.5 +02:00)),
+            "2026-06-01T08:00:00.500000Z"
+        );
+        let t = datetime!(2026-03-04 05:06:07.123456 UTC);
+        assert_eq!(OffsetDateTime::parse(&stamp(t), &Rfc3339).unwrap(), t);
+    }
 }
