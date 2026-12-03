@@ -1,6 +1,6 @@
 # buildsim — browser 3D construction planning engine (Rust/WASM)
 
-Prototype v0.11 (Phase 1 code complete; Phase 2 backend, monitoring and backups done in code, not yet deployed). See COMPLETION_STATUS.docx for done vs open.
+Prototype v0.12 (Phase 1 code complete; Phase 2 backend, monitoring and backups done in code, not yet deployed). See COMPLETION_STATUS.docx for done vs open.
 
 ## Layout
 - crates/bim-core      IFC-aligned model (incl. windows on their host wall with sill and whether they open; room use per space (sleeping, living, kitchen, bath, ...; guessed from the name unless set) and room height; room outlines: a space may carry its plan polygon, validated simple, which drives its area; plan.rs polygon helpers; levels/storeys: name + finished-floor elevation; elements and spaces may sit on one), element tasks (`depends_on` element predecessors + `duration_days`; validate() rejects unknown/self/cyclic deps), ProjectIndex (hashed element/opening lookups for whole-project passes), JSON I/O, validate(), Project::sample()

@@ -231,13 +231,13 @@ async fn missing_invalid_and_expired_tokens() {
     let (_, token) = user(&app).await;
     let (s, _) = call(&app, Method::GET, "/api/me", Some(&token), None).await;
     assert_eq!(s, StatusCode::OK);
-    let expires: chrono::DateTime<chrono::Utc> =
+    let expires: time::OffsetDateTime =
         sqlx::query_scalar("SELECT expires_at FROM sessions WHERE token_hash = $1")
             .bind(hash_token(&token))
             .fetch_one(&pool)
             .await
             .unwrap();
-    let days = (expires - chrono::Utc::now()).num_days();
+    let days = (expires - time::OffsetDateTime::now_utc()).whole_days();
     assert!(
         (29..=30).contains(&days),
         "session lasts 30 days, got {days}"

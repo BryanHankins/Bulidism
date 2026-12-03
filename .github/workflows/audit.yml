@@ -1,0 +1,21 @@
+name: audit
+# Known vulnerabilities, unmaintained or yanked crates in Cargo.lock (RustSec advisory database).
+# Runs on every push and pull request, and daily: new advisories appear without any code change.
+# Fix by updating the crate (`cargo update -p <crate>`); an exception goes in deny.toml
+# [advisories] ignore, with the advisory id and the reason.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-deny --locked
+      - run: cargo deny check advisories

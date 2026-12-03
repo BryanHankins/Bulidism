@@ -871,8 +871,8 @@ pub fn analyze(p: &Project) -> Analysis {
     // door points per room, and the walks between them
     let mut in_room: Vec<Vec<usize>> = vec![Vec::new(); p.spaces.len()];
     for (d, link) in doors.iter().enumerate() {
-        for k in 0..2 {
-            if let Some(i) = link.sides[k] {
+        for (k, side) in link.sides.iter().enumerate() {
+            if let Some(i) = *side {
                 in_room[i].push(2 * d + k);
             }
         }
