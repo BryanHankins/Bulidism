@@ -182,11 +182,13 @@ pub fn build(project: &Project, rules: Option<&bim_rules::RuleSet>) -> Result<Re
         })
         .collect();
     let mut elements = Vec::with_capacity(project.elements.len());
+    // walls meeting end to end are drawn mitred
+    let joints = bim_geom::wall_joints(project);
     // takeoff and spans are both in element order
     for ((e, line), sp) in project.elements.iter().zip(&lines).zip(&spans) {
         // external-mesh elements have no parametric geometry but are still
         // scheduled and costed: keep them, with an empty mesh
-        let m = match bim_geom::mesh_for(&ix, e) {
+        let m = match bim_geom::mesh_with(&ix, e, &joints) {
             Ok(m) => m,
             Err(bim_geom::GeomError::NoGeometry(_)) => bim_geom::Mesh::default(),
             Err(err) => return Err(err.into()),

@@ -109,6 +109,7 @@ fn synthetic(levels: u32, nx: u32, nz: u32) -> Project {
                         height: 2.1,
                         is_egress: true,
                         leaves: 1,
+                        swing: None,
                     },
                     Architectural,
                     "C1020",
@@ -227,9 +228,10 @@ fn pipeline_50k_elements() {
     timed("takeoff alone", || bim_takeoff::takeoff(&p).len());
     timed("meshes alone", || {
         let ix = ProjectIndex::new(&p);
+        let joints = bim_geom::wall_joints(&p);
         p.elements
             .iter()
-            .filter_map(|e| bim_geom::mesh_for(&ix, e).ok())
+            .filter_map(|e| bim_geom::mesh_with(&ix, e, &joints).ok())
             .count()
     });
     let x = timed("xlsx", || bim_export::xlsx(&p));

@@ -1268,6 +1268,7 @@ pub fn import(text: &str, fallback_name: &str) -> Result<ImportResult, IfcError>
     let mut passages = 0;
     let mut unhosted_windows = 0;
     let mut duplicate_windows = 0;
+    let mut swings = 0;
     let items = found
         .iter()
         .filter(|(k, _, _)| *k == Kind::Door)
@@ -1371,6 +1372,13 @@ pub fn import(text: &str, fallback_name: &str) -> Result<ImportResult, IfcError>
         } else {
             1
         };
+        // how it swings, from the operation type and the door's own axes
+        let swing = if opening {
+            None
+        } else {
+            door_swing(operation, &r.object_placement(e.arg(5), 0), s, t)
+        };
+        swings += swing.is_some() as usize;
         let label = if opening {
             "Opening".to_string()
         } else {
@@ -1389,6 +1397,7 @@ pub fn import(text: &str, fallback_name: &str) -> Result<ImportResult, IfcError>
                 height,
                 is_egress: egress,
                 leaves,
+                swing,
             },
             Discipline::Architectural,
             FIT_OUT,
@@ -1625,6 +1634,8 @@ pub fn import(text: &str, fallback_name: &str) -> Result<ImportResult, IfcError>
         notes.push(format!("{passages} wall opening(s) with no door in them, from the floor and at least 1.8 m high and 0.6 m wide, imported as passages (doors with 0 leaves, unpriced)."));
     }
     if count.contains_key("doors") {
+        let n_doors = count.get("doors").copied().unwrap_or(0);
+        notes.push(format!("{swings} of {n_doors} door(s) have their swing (hinge side and opening direction) from their operation type and placement; the rest have none, or one this model cannot draw (sliding, folding, revolving, a pair opening opposite ways), and are drawn closed."));
         let eg = doors.values().filter(|(_, e)| *e).count();
         notes.push(format!("{eg} door(s) marked egress: {} from their FireExit property, {external_doors} exterior door(s) (IsExternal) as exits to outside; check them in Edit.", eg - external_doors));
     }
@@ -1672,6 +1683,46 @@ fn unique_id(e: &Entity, used: &mut HashSet<ElementId>) -> ElementId {
         .unwrap_or_default();
     used.insert(id);
     id
+}
+
+/// A door's swing in its host wall's frame (wall from `s` to `t`, model coordinates). IFC: a door
+/// opens toward its placement's +Y, and LEFT/RIGHT names the hinge side seen looking along +Y
+/// (LEFT: hinges on -X). None without a swing operation, or when the door's axes do not sit
+/// square to the wall.
+fn door_swing(operation: Option<&str>, place: &DAffine3, s: Vec3, t: Vec3) -> Option<DoorSwing> {
+    // (hinge side along the door's X: -1 left, +1 right, None for a pair; double-acting)
+    let (hand, both) = match operation? {
+        "SINGLE_SWING_LEFT" | "SWING_FIXED_LEFT" => (Some(-1.0), false),
+        "SINGLE_SWING_RIGHT" | "SWING_FIXED_RIGHT" => (Some(1.0), false),
+        "DOUBLE_SWING_LEFT" => (Some(-1.0), true),
+        "DOUBLE_SWING_RIGHT" => (Some(1.0), true),
+        "DOUBLE_DOOR_SINGLE_SWING" => (None, false),
+        "DOUBLE_DOOR_DOUBLE_SWING" => (None, true),
+        _ => return None,
+    };
+    // model plan (x, z) from IFC (x, y): see to_model
+    let plan = |v: DVec3| glam::Vec2::new(v.x as f32, -v.y as f32);
+    let (x, y) = (
+        plan(place.matrix3.x_axis).normalize_or_zero(),
+        plan(place.matrix3.y_axis).normalize_or_zero(),
+    );
+    let along = glam::Vec2::new(t.x - s.x, t.z - s.z).normalize_or_zero();
+    let left = glam::Vec2::new(along.y, -along.x);
+    if y.dot(left).abs() < 0.5 || (hand.is_some() && x.dot(along).abs() < 0.5) {
+        return None;
+    }
+    let hinge = match hand {
+        Some(h) if (x * h).dot(along) > 0.0 => OpeningEnd::End,
+        _ => OpeningEnd::Start,
+    };
+    let toward = if both {
+        WallFace::Both
+    } else if y.dot(left) > 0.0 {
+        WallFace::Left
+    } else {
+        WallFace::Right
+    };
+    Some(DoorSwing { hinge, toward })
 }
 
 fn dist_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {

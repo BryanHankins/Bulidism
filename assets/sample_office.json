@@ -193,7 +193,11 @@
           "offset": 5.0,
           "width": 0.75,
           "height": 2.1,
-          "is_egress": true
+          "is_egress": true,
+          "swing": {
+            "hinge": "Start",
+            "toward": "Left"
+          }
         }
       },
       "discipline": "Architectural",
@@ -240,7 +244,11 @@
           "offset": 9.0,
           "width": 0.9,
           "height": 2.1,
-          "is_egress": true
+          "is_egress": true,
+          "swing": {
+            "hinge": "Start",
+            "toward": "Right"
+          }
         }
       },
       "discipline": "Architectural",

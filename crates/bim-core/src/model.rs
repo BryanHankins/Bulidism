@@ -127,6 +127,10 @@ pub enum ElementKind {
         /// cased opening). `width` is the whole opening.
         #[serde(default = "one", skip_serializing_if = "is_one")]
         leaves: u32,
+        /// Which jamb the leaf hangs on and which way it opens; None when not known (e.g. an
+        /// IFC door with no operation type). Drawn as a swing arc on the floor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swing: Option<DoorSwing>,
     },
     /// IfcWindow: opening in a wall, from `sill` above the wall's base up `height`. host must
     /// be a Wall.
@@ -183,6 +187,40 @@ impl ElementKind {
                 ..
             } => Some((host, (offset, width, height, sill))),
             _ => None,
+        }
+    }
+}
+
+/// How a door leaf is hung, in the host wall's frame (walking from the wall's start to its end).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoorSwing {
+    /// The jamb a single leaf hangs on: the one nearer the wall's start, or the one nearer its
+    /// end. A pair hangs on both.
+    pub hinge: OpeningEnd,
+    /// The face of the wall the door opens toward.
+    pub toward: WallFace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OpeningEnd {
+    Start,
+    End,
+}
+
+/// A face of a wall, seen walking from its start to its end. `Both` is a double-acting door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WallFace {
+    Left,
+    Right,
+    Both,
+}
+
+impl Default for DoorSwing {
+    /// What the editor gives a new door: hung at the start jamb, opening to the left.
+    fn default() -> Self {
+        DoorSwing {
+            hinge: OpeningEnd::Start,
+            toward: WallFace::Left,
         }
     }
 }

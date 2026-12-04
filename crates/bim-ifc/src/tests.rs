@@ -130,6 +130,7 @@ fn fixture_imports_every_supported_kind() {
         height,
         is_egress,
         leaves,
+        ..
     } = by_name(p, "Front door").kind
     else {
         panic!()
@@ -280,4 +281,52 @@ fn feet_and_rejects() {
         import("ISO-10303-21;\nDATA;\n#1=IFCWALL('a');\nENDSEC;", "x"),
         Err(IfcError::NoProject)
     ));
+}
+
+#[test]
+fn door_swing_from_operation_type_and_placement() {
+    // a door whose local axes are the IFC world axes: X along +x, Y (opening side) along +y,
+    // which is model -z; in a wall drawn along +x, -z is the wall's left
+    let place = DAffine3::IDENTITY;
+    let (s, t) = (Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0));
+    let sw = |op| door_swing(Some(op), &place, s, t);
+    let at = |hinge, toward| Some(DoorSwing { hinge, toward });
+    // LEFT: hinges on -X, i.e. the jamb toward the wall's start
+    assert_eq!(
+        sw("SINGLE_SWING_LEFT"),
+        at(OpeningEnd::Start, WallFace::Left)
+    );
+    assert_eq!(
+        sw("SINGLE_SWING_RIGHT"),
+        at(OpeningEnd::End, WallFace::Left)
+    );
+    assert_eq!(
+        sw("DOUBLE_SWING_RIGHT"),
+        at(OpeningEnd::End, WallFace::Both)
+    );
+    assert_eq!(
+        sw("DOUBLE_DOOR_SINGLE_SWING"),
+        at(OpeningEnd::Start, WallFace::Left)
+    );
+    // the same door in a wall drawn the other way: both answers flip
+    let back = door_swing(Some("SINGLE_SWING_LEFT"), &place, t, s);
+    assert_eq!(back, at(OpeningEnd::End, WallFace::Right));
+    // a door turned to open toward -y opens to the wall's right
+    let turned = DAffine3::from_rotation_z(std::f64::consts::PI);
+    let r = door_swing(Some("SINGLE_SWING_LEFT"), &turned, s, t);
+    assert_eq!(r, at(OpeningEnd::End, WallFace::Right));
+    // no swing to draw: sliding, folding, unknown, or a pair opening opposite ways
+    for op in [
+        "SLIDING_TO_LEFT",
+        "FOLDING_TO_RIGHT",
+        "REVOLVING",
+        "NOTDEFINED",
+        "DOUBLE_DOOR_SINGLE_SWING_OPPOSITE_LEFT",
+    ] {
+        assert_eq!(sw(op), None, "{op}");
+    }
+    assert_eq!(door_swing(None, &place, s, t), None);
+    // axes not square to the wall: not trusted
+    let skew = DAffine3::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    assert_eq!(door_swing(Some("SINGLE_SWING_LEFT"), &skew, s, t), None);
 }

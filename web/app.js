@@ -8,6 +8,7 @@ import { costRows, perLabel, rateOut, rateIn, parseDollars, ratesToCsv, parseRat
 import { snapStep, lenToInput, parseLen, fmtLen, fmtArea, areaToInput, parseArea, qtyOut, convertMessage } from './units.js';
 import { kindOf, clickSelect, deleteElements, moveElements, copyElements, pasteElements, rectBounds, commonValue, dependsCycle } from './clipboard.js';
 import { createCloud, linkFromHash } from './cloud.js';
+import { DEFAULT_SWING, LEAVES, HINGES, TOWARD, doorFields, setDoorField, flipHinge, flipSide } from './doors.js';
 
 const $ = id => document.getElementById(id);
 // user-supplied strings (names, cost codes) go into innerHTML: always escape
@@ -63,7 +64,7 @@ const KINDS = {
   Beam:   { fields: { sx:['start x',0], sy:['start y',3.4], sz:['start z',0], ex:['end x',12], ez:['end z',0], width:['width',0.3], depth:['depth',0.5] },
             build: f => ({ Beam: { start:[f.sx,f.sy,f.sz], end:[f.ex,f.sy,f.ez], width:f.width, depth:f.depth } }), disc:'Structural', code:'B1010' },
   Door:   { fields: { host:['host wall','wall'], offset:['offset',1], width:['width',0.9], height:['height',2.1], is_egress:['egress','bool'] },
-            build: f => ({ Door: { host:f.host, offset:f.offset, width:f.width, height:f.height, is_egress:!!f.is_egress } }), disc:'Architectural', code:'C1020' },
+            build: f => ({ Door: { host:f.host, offset:f.offset, width:f.width, height:f.height, is_egress:!!f.is_egress, swing:{ ...DEFAULT_SWING } } }), disc:'Architectural', code:'C1020' },
   Window: { fields: { host:['host wall','wall'], offset:['offset',1], width:['width',1.2], height:['height',1.2], sill:['sill',0.9] },
             build: f => ({ Window: { host:f.host, offset:f.offset, width:f.width, height:f.height, sill:f.sill } }), disc:'Architectural', code:'B2020' },
   Stair:  { fields: { x:['x',1], z:['z',3], run_length:['run',3.5], total_rise:['rise',3], width:['width',1.2], riser_count:['risers',17] },
@@ -156,6 +157,14 @@ function renderProps() {
   for (const n of NUMERIC[kind]) h += isLen(n) ? `<label>${n}${lenInput(`name="${n}"`, k[n])}</label>` : `<label>${n}<input name="${n}" type="number" step="1" value="${k[n]}"></label>`;
   if (kind === 'Window') h += `<label title="A fixed window cannot be an emergency escape opening">opens<select name="operable"><option value="" ${k.operable == null ? 'selected' : ''}>unknown</option><option value="1" ${k.operable === true ? 'selected' : ''}>yes</option><option value="0" ${k.operable === false ? 'selected' : ''}>no (fixed)</option></select></label>`;
   if (kind === 'Door') h += `<label>egress<select name="is_egress"><option value="1" ${k.is_egress?'selected':''}>yes</option><option value="" ${!k.is_egress?'selected':''}>no</option></select></label>`;
+  if (kind === 'Door') {
+    // leaves and swing: hinge jamb and the wall face it opens to (walking from the wall's start)
+    const d = doorFields(k), opt = (v, l, cur) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${l}</option>`;
+    h += `<label>leaves<select name="leaves">${LEAVES.map(([v, l]) => opt(v, l, d.leaves)).join('')}</select></label>`;
+    h += `<label title="The jamb the leaf hangs on: the one nearer the wall's start or its end">hinge<select name="hinge">${HINGES.map(([v, l]) => opt(v, l, d.hinge)).join('')}</select></label>`;
+    h += `<label title="The wall face it opens toward, walking from the wall's start to its end">opens<select name="toward">${TOWARD.map(([v, l]) => opt(v, l, d.toward)).join('')}</select></label>`;
+    h += `<div class="full" style="display:flex;gap:6px"><button type="button" class="btn" data-flip="hinge" title="Hang it on the other jamb">Flip hinge</button><button type="button" class="btn" data-flip="side" title="Open to the other face">Flip swing</button></div>`;
+  }
   // element-level schedule: own duration and predecessors (engine: depends_on / duration_days)
   const byId = new Map(project.elements.map(x => [x.id, x])), deps = e.depends_on || [];
   const label = x => `${esc(x.name)} (${kindOf(x)})`;
@@ -167,7 +176,7 @@ function renderProps() {
   $('propForm').innerHTML = h;
   $('propForm').querySelectorAll('input[name],select[name]').forEach(inp => inp.onchange = () => {
     const n = inp.name, val = inp.value;
-    const len = (n.includes('.') || (n in k && isLen(n) && n !== 'is_egress' && n !== 'operable')) ? parseLen(val, units) : null;
+    const len = (n.includes('.') || (n in k && isLen(n) && !['is_egress', 'operable', 'leaves', 'hinge', 'toward'].includes(n))) ? parseLen(val, units) : null;
     if (Number.isNaN(len)) { badLen(val); renderProps(); return; }
     snapshot();
     if (n === 'name' || n === 'cost_code' || n === 'discipline') e[n] = val;
@@ -175,11 +184,13 @@ function renderProps() {
     else if (n === 'duration_days') { if (val.trim() === '') delete e.duration_days; else e.duration_days = Math.max(0, Math.round(+val) || 0); }
     else if (n === 'level') e.level = val === '' ? null : +val;
     else if (n === 'is_egress') k.is_egress = !!val;
+    else if (kind === 'Door' && ['leaves', 'hinge', 'toward'].includes(n)) setDoorField(k, n, val);
     else if (n === 'operable') { if (val === '') delete k.operable; else k.operable = val === '1'; }
     else if (n.includes('.')) { const [v,i] = n.split('.'); k[v][+i] = len; }
     else k[n] = n === 'riser_count' ? Math.max(1, Math.round(+val)) : len;
     rerun();
   });
+  $('propForm').querySelectorAll('[data-flip]').forEach(b => b.onclick = () => { snapshot(); (b.dataset.flip === 'hinge' ? flipHinge : flipSide)(k); rerun(); });
   $('depAdd').onchange = ev => { const d = ev.target.value; if (!d) return; snapshot(); e.depends_on = [...deps, d]; rerun(); };
   $('propForm').querySelectorAll('[data-undep]').forEach(b => b.onclick = () => { snapshot(); e.depends_on = deps.filter(d => d !== b.dataset.undep); if (!e.depends_on.length) delete e.depends_on; rerun(); });
 }
@@ -441,7 +452,7 @@ function onViewClick({ id, point, ground, toggle }) {
     const along = ((point[0]-sx)*(ex-sx) + (point[2]-sz)*(ez-sz)) / len;
     const width = 0.9, offset = Math.max(0, Math.min(len - width, snap(along - width/2)));
     snapshot();
-    const e = newEl(`Door ${project.elements.length+1}`, { Door: { host: w.id, offset, width, height: 2.1, is_egress: true } }, 'Architectural', 'C1020');
+    const e = newEl(`Door ${project.elements.length+1}`, { Door: { host: w.id, offset, width, height: 2.1, is_egress: true, swing: { ...DEFAULT_SWING } } }, 'Architectural', 'C1020');
     project.elements.push(e); sel = [e.id]; setPlacing(null); rerun(); return;
   }
   if (placing === 'space') return; // the space tool drags; a plain click does nothing
