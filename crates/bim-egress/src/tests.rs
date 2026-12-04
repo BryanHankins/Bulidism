@@ -29,6 +29,7 @@ fn door(p: &mut Project, name: &str, host: ElementId, offset: f32, egress: bool)
             height: 2.1,
             is_egress: egress,
             leaves: 1,
+            swing: None,
         },
         Discipline::Architectural,
         PhaseId(0),
