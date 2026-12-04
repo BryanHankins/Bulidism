@@ -358,7 +358,7 @@ pub fn build(project: &Project, rules: Option<&bim_rules::RuleSet>) -> Result<Re
         .iter()
         .enumerate()
         .zip(&egress.spaces)
-        .map(|((i, s), e)| (s, e, bim_rules::room_exits(project, i, Some(&egress))))
+        .map(|((i, s), e)| (s, e, bim_rules::room_exits(&ix, i, Some(&egress))))
         .map(|(s, e, exits)| SpaceOut {
             outline: s.polygon(),
             travel_m: e.travel_m,

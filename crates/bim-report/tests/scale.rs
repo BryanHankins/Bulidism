@@ -1,6 +1,8 @@
 //! Scale check: a synthetic 50,000-element building through the whole pipeline.
 //! Ignored by default (slow in debug). Run with timings:
 //!     cargo test --release -p bim-report --test scale -- --ignored --nocapture
+//! In a release build it fails when the full pipeline takes longer than `BUDGET_MS` (it runs
+//! in about half a second), so a per-space or per-door rescan cannot slip in unnoticed.
 use bim_core::*;
 use glam::vec3;
 use std::time::Instant;
@@ -196,6 +198,9 @@ fn synthetic(levels: u32, nx: u32, nz: u32) -> Project {
     p
 }
 
+/// Release-build limit for `build` on the 50k model, generous for slow CI machines.
+const BUDGET_MS: f64 = 2000.0;
+
 fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
     let t = Instant::now();
     let r = f();
@@ -211,11 +216,17 @@ fn pipeline_50k_elements() {
     assert_eq!(p.elements.len(), 50_000);
     let total = Instant::now();
     timed("validate", || assert!(p.validate().is_empty()));
+    let t = Instant::now();
     let r = timed("build (full pipeline)", || {
         bim_report::build(&p, Some(&rules)).unwrap()
     });
+    let build_ms = t.elapsed().as_secs_f64() * 1e3;
     let json = timed("report -> JSON", || serde_json::to_string(&r).unwrap());
     let clashes = timed("clashes alone", || bim_geom::clashes(&p, 0.001));
+    let egress = timed("egress analysis alone", || bim_egress::analyze(&p));
+    timed("rules alone (with analysis)", || {
+        rules.evaluate_with(&p, Some(&egress)).len()
+    });
     timed("rules alone", || rules.evaluate(&p).len());
     timed("egress exits alone", || {
         let ix = ProjectIndex::new(&p);
@@ -248,4 +259,12 @@ fn pipeline_50k_elements() {
     assert_eq!(r.elements.len(), 50_000);
     // per level: slab 2 days -> column 1 -> beam 1, inside the 10-day phase
     assert_eq!(r.total_days, r.phase_days);
+    // timings are only meaningful optimised
+    if !cfg!(debug_assertions) {
+        assert!(
+            build_ms <= BUDGET_MS,
+            "full pipeline took {build_ms:.0} ms on 50,000 elements; budget {BUDGET_MS} ms \
+             (time the stages above, and rule checks one by one, to find the regression)"
+        );
+    }
 }

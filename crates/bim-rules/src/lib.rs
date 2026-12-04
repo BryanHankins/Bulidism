@@ -2,6 +2,7 @@
 //! only parameters + citation. Output is advisory, never "compliant".
 use bim_core::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -348,11 +349,16 @@ pub fn egress_exits<L: Lookup + ?Sized>(p: &L, s: &Space) -> usize {
 
 /// Exits from space `i` (index into `p.spaces`): its exit access doors found on the plan when
 /// the egress analysis covered it, else the egress doors assigned to it by hand. The flag says
-/// which: true = from the plan.
-pub fn room_exits(p: &Project, i: usize, egress: Option<&bim_egress::Analysis>) -> (usize, bool) {
+/// which: true = from the plan. Takes the project's index (built once by the caller) so that
+/// calling it for every space stays linear.
+pub fn room_exits(
+    ix: &ProjectIndex,
+    i: usize,
+    egress: Option<&bim_egress::Analysis>,
+) -> (usize, bool) {
     match egress.and_then(|a| a.spaces.get(i)).filter(|e| e.analyzed) {
         Some(e) => (e.exit_access_doors.len(), true),
-        None => (egress_exits(&ProjectIndex::new(p), &p.spaces[i]), false),
+        None => (egress_exits(ix, &ix.project.spaces[i]), false),
     }
 }
 
@@ -460,16 +466,21 @@ impl RuleSet {
         // readiness lists those as unchecked
         let rooms_known = egress.is_some_and(|a| a.spaces.iter().any(|s| s.analyzed));
         // the dwelling unit a door or stair is entirely within (dwelling-unit exceptions)
-        let in_unit = |id: ElementId| egress.and_then(|a| a.unit_within(p, id));
-        let on_route = |id: ElementId| {
-            !egress.is_some_and(|a| {
-                a.internal_doors.contains(&id)
-                    || (rooms_known
-                        && a.doors
-                            .iter()
-                            .any(|d| d.id == id && d.sides == [None, None]))
+        // hashed once: these are asked for every element
+        let units = egress.map(|a| a.units_within(p)).unwrap_or_default();
+        let in_unit = |id: ElementId| units.get(&id).copied().flatten();
+        let off_route: HashSet<ElementId> = egress
+            .map(|a| {
+                let unlinked = a
+                    .doors
+                    .iter()
+                    .filter(|d| rooms_known && d.sides == [None, None])
+                    .map(|d| d.id);
+                a.internal_doors.iter().copied().chain(unlinked).collect()
             })
-        };
+            .unwrap_or_default();
+        let on_route = |id: ElementId| !off_route.contains(&id);
+        let ix = std::cell::OnceCell::new();
         // findings with no measured value (the `fail` closure holds `out`)
         let mut unmeasured = Vec::new();
         for r in &self.rules {
@@ -1194,7 +1205,8 @@ impl RuleSet {
                         .filter(|(_, s)| s.occupancy == *occupancy)
                     {
                         let load = (s.area_m2() / area_per_occupant_m2).ceil() as u32;
-                        let (exits, _) = room_exits(p, i, egress);
+                        let ix = ix.get_or_init(|| ProjectIndex::new(p));
+                        let (exits, _) = room_exits(ix, i, egress);
                         if load > *max_occupants_single_exit && exits < 2 {
                             fail(&s.name, None, &format!("exits for an occupant load of {load}"), exits as f32, Min, 2.0, Count,
                                 format!("occupant load {load} > {max_occupants_single_exit} with {exits} exit(s)"));

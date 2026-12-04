@@ -114,6 +114,7 @@ pub fn summarize(
         (c.stair_m_per_occupant, c.other_m_per_occupant)
     };
     let ded = rs.door_clear_deduction();
+    let ix = ProjectIndex::new(p);
     let load_of = |s: &Space| {
         rs.occupant_factor(s.occupancy)
             .map(|f| (s.area_m2() / f).ceil() as u32)
@@ -164,11 +165,13 @@ pub fn summarize(
             .count();
         // the exits serving this group: found on the plan when its rooms have shapes, else
         // the distinct egress doors assigned to its spaces by hand
+        let members: std::collections::HashSet<*const Space> =
+            spaces.iter().map(|s| *s as *const Space).collect();
         let rooms: Vec<usize> = p
             .spaces
             .iter()
             .enumerate()
-            .filter(|(_, s)| spaces.iter().any(|g| std::ptr::eq(*g, *s)))
+            .filter(|(_, s)| members.contains(&(*s as *const Space)))
             .map(|(i, _)| i)
             .collect();
         let planned = egress.filter(|a| rooms.iter().any(|&i| a.spaces[i].analyzed));
@@ -179,7 +182,7 @@ pub fn summarize(
                 .map(|d| {
                     // capacity counts every leaf, each less its stop; an opening or an open
                     // stair all of its width
-                    let leaves = match p.element(d.id).map(|e| &e.kind) {
+                    let leaves = match ix.get(d.id).map(|e| &e.kind) {
                         Ok(ElementKind::Door { leaves, .. }) => *leaves,
                         _ => 0,
                     };
@@ -195,7 +198,7 @@ pub fn summarize(
                 doors.dedup();
                 doors
                     .iter()
-                    .filter_map(|d| match p.element(*d).map(|e| &e.kind) {
+                    .filter_map(|d| match ix.get(*d).map(|e| &e.kind) {
                         Ok(ElementKind::Door {
                             width,
                             is_egress: true,
