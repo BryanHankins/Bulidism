@@ -212,9 +212,18 @@ fn pipeline_50k_elements() {
     assert_eq!(p.elements.len(), 50_000);
     let total = Instant::now();
     timed("validate", || assert!(p.validate().is_empty()));
+    let started = Instant::now();
     let r = timed("build (full pipeline)", || {
         bim_report::build(&p, Some(&rules)).unwrap()
     });
+    // about 0.6 s here in release; a lookup that scans per item (the cause of a 56 s regression
+    // in December 2026) blows straight through this. Debug builds are too slow to judge.
+    const BUDGET_S: f64 = 5.0;
+    let built = started.elapsed().as_secs_f64();
+    assert!(
+        cfg!(debug_assertions) || built < BUDGET_S,
+        "full pipeline on 50,000 elements took {built:.1} s, over the {BUDGET_S} s budget"
+    );
     let json = timed("report -> JSON", || serde_json::to_string(&r).unwrap());
     let clashes = timed("clashes alone", || bim_geom::clashes(&p, 0.001));
     timed("rules alone", || rules.evaluate(&p).len());

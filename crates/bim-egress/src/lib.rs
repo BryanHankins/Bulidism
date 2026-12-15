@@ -23,7 +23,7 @@
 use bim_core::plan::{contains, dist, segments_cross, signed_area};
 use bim_core::*;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 /// Probe distance past the wall face used to find the room on each side of a door.
 const PROBE_M: f32 = 0.3;
@@ -103,6 +103,8 @@ pub struct Analysis {
     pub windows: Vec<WindowLink>,
     /// One per `Project::spaces`, same order.
     pub spaces: Vec<SpaceEgress>,
+    /// Element -> index of the first link it belongs to (see `unit_within`).
+    link_of: HashMap<ElementId, usize>,
 }
 
 /// A room shape prepared for shortest walks: reflex corners are the only places a shortest
@@ -462,17 +464,26 @@ fn stair_links(p: &Project, polys: &[Option<Vec<[f32; 2]>>], stair_room: &[bool]
         l.and_then(|id| p.levels.iter().find(|x| x.id == id))
             .map(|x| x.elevation_m)
     };
+    // rooms with a shape, each with its floor elevation, worked out once (same order):
+    // (space index, outline, floor elevation)
+    type Shaped<'a> = (usize, &'a Option<Vec<[f32; 2]>>, Option<f32>);
+    let shaped: Vec<Shaped> = polys
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.is_some())
+        .map(|(i, o)| (i, o, elev(p.spaces[i].level)))
+        .collect();
     let room_at = |pt: [f32; 2], y: f32| -> Option<usize> {
-        polys
+        shaped
             .iter()
-            .enumerate()
-            .filter(|(i, poly)| {
-                let at_floor = match elev(p.spaces[*i].level) {
+            .filter(|&&(_, poly, floor)| {
+                let at_floor = match floor {
                     Some(e) => (e - y).abs() <= 0.35,
                     None => p.levels.is_empty(),
                 };
                 at_floor && poly.as_deref().is_some_and(|o| contains(o, pt))
             })
+            .map(|&(i, poly, _)| (i, poly))
             .min_by(|a, b| {
                 let area = |o: &Option<Vec<[f32; 2]>>| signed_area(o.as_deref().unwrap()).abs();
                 area(a.1).total_cmp(&area(b.1))
@@ -529,7 +540,12 @@ fn stair_links(p: &Project, polys: &[Option<Vec<[f32; 2]>>], stair_room: &[bool]
         used[start] = true;
         loop {
             let last = &flights[*chain.last().unwrap()];
-            let next = (0..flights.len()).find(|&j| {
+            // flights are sorted by their foot: only those whose foot is near this head can
+            // follow it. The window is a little wider than the test below, which stays as it
+            // was, so the same (first) flight is chosen as by a scan of all of them.
+            let lo = flights.partition_point(|f| f.bottom.total_cmp(&(last.top - 0.36)).is_lt());
+            let hi = flights.partition_point(|f| f.bottom.total_cmp(&(last.top + 0.36)).is_le());
+            let next = (lo..hi.max(lo)).find(|&j| {
                 !used[j]
                     && (flights[j].bottom - last.top).abs() <= 0.35
                     && dist(flights[j].centre, last.centre) <= last.slope_m + flights[j].slope_m
@@ -589,11 +605,18 @@ fn doors(
     internal: &mut Vec<ElementId>,
     windows: &mut Vec<WindowLink>,
 ) -> Vec<DoorLink> {
+    // only rooms with a shape can hold a point: skip the rest up front (same order, so the
+    // same room wins a tie)
+    let shaped: Vec<(usize, &Option<Vec<[f32; 2]>>)> = polys
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.is_some())
+        .collect();
     let room_at = |pt: [f32; 2], level: Option<LevelId>| -> Option<usize> {
         // the smallest room containing the point (rooms drawn inside rooms)
-        polys
+        shaped
             .iter()
-            .enumerate()
+            .copied()
             .filter(|(i, poly)| {
                 level_match(p.spaces[*i].level, level)
                     && poly.as_deref().is_some_and(|o| contains(o, pt))
@@ -604,6 +627,7 @@ fn doors(
             })
             .map(|(i, _)| i)
     };
+    let ix = ProjectIndex::new(p);
     let mut out = Vec::new();
     for e in &p.elements {
         let Some((host, (offset, width, height, sill))) = e.kind.opening() else {
@@ -616,7 +640,8 @@ fn doors(
                 ..
             }
         );
-        let Some(h) = p.elements.iter().find(|w| w.id == host) else {
+        // hashed: a scan of every element for each door was quadratic on large models
+        let Ok(h) = ix.get(host) else {
             continue;
         };
         let ElementKind::Wall {
@@ -1072,11 +1097,18 @@ pub fn analyze(p: &Project) -> Analysis {
             out
         })
         .collect();
+    let mut link_of = HashMap::new();
+    for (k, d) in doors.iter().enumerate() {
+        for m in &d.members {
+            link_of.entry(*m).or_insert(k);
+        }
+    }
     Analysis {
         doors,
         internal_doors,
         windows,
         spaces,
+        link_of,
     }
 }
 
@@ -1111,7 +1143,15 @@ impl Analysis {
     /// that one unit. None for doors to outside or between units, and for elements not on the
     /// plan.
     pub fn unit_within<'p>(&self, p: &'p Project, element: ElementId) -> Option<&'p str> {
-        let link = self.doors.iter().find(|d| d.members.contains(&element))?;
+        // hashed: asked for every door and stair, a scan of every link was quadratic
+        let link = match self.link_of.get(&element) {
+            Some(&k) => &self.doors[k],
+            // an Analysis assembled by hand has no index
+            None if self.link_of.is_empty() => {
+                self.doors.iter().find(|d| d.members.contains(&element))?
+            }
+            None => return None,
+        };
         let [Some(a), Some(b)] = link.sides else {
             return None;
         };

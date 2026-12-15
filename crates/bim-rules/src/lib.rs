@@ -346,13 +346,18 @@ pub fn egress_exits<L: Lookup + ?Sized>(p: &L, s: &Space) -> usize {
     ids.len()
 }
 
-/// Exits from space `i` (index into `p.spaces`): its exit access doors found on the plan when
-/// the egress analysis covered it, else the egress doors assigned to it by hand. The flag says
-/// which: true = from the plan.
-pub fn room_exits(p: &Project, i: usize, egress: Option<&bim_egress::Analysis>) -> (usize, bool) {
+/// Exits from space `i` (index into the project's spaces): its exit access doors found on the
+/// plan when the egress analysis covered it, else the egress doors assigned to it by hand. The
+/// flag says which: true = from the plan. Takes the caller's index, built once for all spaces
+/// (building one per call made a 50,000-element model take half a minute).
+pub fn room_exits(
+    ix: &ProjectIndex,
+    i: usize,
+    egress: Option<&bim_egress::Analysis>,
+) -> (usize, bool) {
     match egress.and_then(|a| a.spaces.get(i)).filter(|e| e.analyzed) {
         Some(e) => (e.exit_access_doors.len(), true),
-        None => (egress_exits(&ProjectIndex::new(p), &p.spaces[i]), false),
+        None => (egress_exits(ix, &ix.project.spaces[i]), false),
     }
 }
 
@@ -455,21 +460,25 @@ impl RuleSet {
         egress: Option<&bim_egress::Analysis>,
     ) -> Vec<Advisory> {
         let mut out = Vec::new();
+        let ix = ProjectIndex::new(p);
         // door rules skip doors inside one room (toilet stalls, cupboards): not on any route
         // and, where rooms are modelled, doors with no room on either side (site gates):
         // readiness lists those as unchecked
         let rooms_known = egress.is_some_and(|a| a.spaces.iter().any(|s| s.analyzed));
         // the dwelling unit a door or stair is entirely within (dwelling-unit exceptions)
         let in_unit = |id: ElementId| egress.and_then(|a| a.unit_within(p, id));
-        let on_route = |id: ElementId| {
-            !egress.is_some_and(|a| {
-                a.internal_doors.contains(&id)
-                    || (rooms_known
-                        && a.doors
-                            .iter()
-                            .any(|d| d.id == id && d.sides == [None, None]))
+        // as sets, built once: looked up for every door, scans of the lists were quadratic
+        let off_route: std::collections::HashSet<ElementId> = egress
+            .map(|a| {
+                let roomless = a
+                    .doors
+                    .iter()
+                    .filter(|d| rooms_known && d.sides == [None, None])
+                    .map(|d| d.id);
+                a.internal_doors.iter().copied().chain(roomless).collect()
             })
-        };
+            .unwrap_or_default();
+        let on_route = |id: ElementId| !off_route.contains(&id);
         // findings with no measured value (the `fail` closure holds `out`)
         let mut unmeasured = Vec::new();
         for r in &self.rules {
@@ -1058,7 +1067,7 @@ impl RuleSet {
                             .iter()
                             .filter(|d| !d.stair && d.members.len() == 1)
                             .filter(|d| matches!(d.sides, [Some(a), None] | [None, Some(a)] if rooms.contains(&a)))
-                            .filter_map(|d| p.element(d.id).ok())
+                            .filter_map(|d| ix.get(d.id).ok())
                             .filter_map(|e| match e.kind {
                                 ElementKind::Door { width, height, leaves, .. } if leaves > 0 => Some((e, leaf_clear_width(width, leaves, *ded), height)),
                                 _ => None,
@@ -1194,7 +1203,7 @@ impl RuleSet {
                         .filter(|(_, s)| s.occupancy == *occupancy)
                     {
                         let load = (s.area_m2() / area_per_occupant_m2).ceil() as u32;
-                        let (exits, _) = room_exits(p, i, egress);
+                        let (exits, _) = room_exits(&ix, i, egress);
                         if load > *max_occupants_single_exit && exits < 2 {
                             fail(&s.name, None, &format!("exits for an occupant load of {load}"), exits as f32, Min, 2.0, Count,
                                 format!("occupant load {load} > {max_occupants_single_exit} with {exits} exit(s)"));

@@ -103,6 +103,8 @@ pub fn summarize(
     egress: Option<&bim_egress::Analysis>,
 ) -> Option<(CodeSummary, Vec<Advisory>)> {
     let c = rs.code_summary.as_ref()?;
+    // hashed element lookups: a story can have thousands of doors
+    let ix = ProjectIndex::new(p);
     let b = &p.building;
     let reduced = b.sprinklered && b.voice_alarm;
     let (stair_f, other_f) = if reduced {
@@ -126,18 +128,22 @@ pub fn summarize(
             .total_cmp(&b.elevation_m)
             .then(a.id.cmp(&b.id))
     });
-    let mut groups: Vec<(Option<&Level>, String, Vec<&Space>)> = Vec::new();
+    // each group: its level, name, and its spaces' indices into `p.spaces` (ascending)
+    let mut groups: Vec<(Option<&Level>, String, Vec<usize>)> = Vec::new();
+    let indices = |f: &dyn Fn(&Space) -> bool| -> Vec<usize> {
+        (0..p.spaces.len()).filter(|&i| f(&p.spaces[i])).collect()
+    };
     if levels.is_empty() {
-        groups.push((None, "Building".into(), p.spaces.iter().collect()));
+        groups.push((None, "Building".into(), indices(&|_| true)));
     } else {
         for l in &levels {
             groups.push((
                 Some(*l),
                 l.name.clone(),
-                p.spaces.iter().filter(|s| s.level == Some(l.id)).collect(),
+                indices(&|s| s.level == Some(l.id)),
             ));
         }
-        let loose: Vec<&Space> = p.spaces.iter().filter(|s| s.level.is_none()).collect();
+        let loose = indices(&|s| s.level.is_none());
         if !loose.is_empty() {
             groups.push((None, "Spaces on no level".into(), loose));
         }
@@ -156,7 +162,8 @@ pub fn summarize(
         })
         .or(levels.first())
         .map(|l| l.id);
-    for (lvl, name, spaces) in &groups {
+    for (lvl, name, rooms) in &groups {
+        let spaces: Vec<&Space> = rooms.iter().map(|&i| &p.spaces[i]).collect();
         let load: u32 = spaces.iter().filter_map(|s| load_of(s)).sum();
         let missing = spaces
             .iter()
@@ -164,22 +171,15 @@ pub fn summarize(
             .count();
         // the exits serving this group: found on the plan when its rooms have shapes, else
         // the distinct egress doors assigned to its spaces by hand
-        let rooms: Vec<usize> = p
-            .spaces
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| spaces.iter().any(|g| std::ptr::eq(*g, *s)))
-            .map(|(i, _)| i)
-            .collect();
         let planned = egress.filter(|a| rooms.iter().any(|&i| a.spaces[i].analyzed));
         let door_widths: Vec<f32> = match planned {
             Some(a) => a
-                .exits_of(&rooms)
+                .exits_of(rooms)
                 .iter()
                 .map(|d| {
                     // capacity counts every leaf, each less its stop; an opening or an open
                     // stair all of its width
-                    let leaves = match p.element(d.id).map(|e| &e.kind) {
+                    let leaves = match ix.get(d.id).map(|e| &e.kind) {
                         Ok(ElementKind::Door { leaves, .. }) => *leaves,
                         _ => 0,
                     };
@@ -195,7 +195,7 @@ pub fn summarize(
                 doors.dedup();
                 doors
                     .iter()
-                    .filter_map(|d| match p.element(*d).map(|e| &e.kind) {
+                    .filter_map(|d| match ix.get(*d).map(|e| &e.kind) {
                         Ok(ElementKind::Door {
                             width,
                             is_egress: true,
