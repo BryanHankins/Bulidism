@@ -44,6 +44,8 @@ jobs:
       - run: cargo test --release -p bim-report --test corpus -- --nocapture
         env:
           CORPUS_REQUIRED: "1"
+      # 50,000-element model through the whole pipeline, against a time budget
+      - run: cargo test --release -p bim-report --test scale -- --ignored --nocapture
   wasm:
     # pinned: ubuntu-latest moved to 26.04, where Playwright 1.56 cannot install Chromium;
     # move back once web/e2e uses a Playwright that supports it

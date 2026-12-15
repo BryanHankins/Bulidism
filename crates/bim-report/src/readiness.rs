@@ -65,9 +65,11 @@ pub fn check(
             });
         }
     }
+    // hashed: asked for every egress door of every space
+    let ix = ProjectIndex::new(p);
     let egress = |d: &ElementId| {
         matches!(
-            p.element(*d).map(|e| &e.kind),
+            ix.get(*d).map(|e| &e.kind),
             Ok(ElementKind::Door {
                 is_egress: true,
                 ..
